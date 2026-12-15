@@ -39,7 +39,7 @@ async def escalation_loop(monitor_id: str, alert_email: str):
             break #exits the while true loop
 
         alert = {
-            "ALERT": f"[Escalation # {count}] Device {monitor_id} is STILL down!",
+            "ALERT": f"[Escalation #{count}] Device {monitor_id} is STILL down!",
             "alert_email": alert_email,
             "time": datetime.utcnow().isoformat()
         }
