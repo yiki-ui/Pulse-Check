@@ -1,7 +1,7 @@
 #what shape does data take in this system
 #every thing that enters or leaves the API must match these shape
 
-from pydantic import BaseModel #if the request doesn't match it, automatically gets rejected
+from pydantic import BaseModel, Field #if the request doesn't match it, automatically gets rejected
 from enum import Enum #fixed list of allowed values
 
 
@@ -24,6 +24,6 @@ class CreateMonitorRequest(BaseModel):
 
     #what the user must send after creating a monitor
     id: str  #unique name of the device
-    timeout: int
+    timeout: int = Field(gt=0) #negative values won't trigger alerts
     alert_email: str
 
