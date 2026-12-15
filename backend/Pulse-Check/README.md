@@ -1,156 +1,338 @@
-# Pulse-Check-API ("Watchdog" Sentinel)
+# Watchdog Sentinel - Pulse Check API
 
-This challenge is designed to test your ability to bridge Computer Science fundamentals with Modern Backend Engineering.
+A **Dead Man's Switch API** for CritMon Servers Inc. Remote devices register a monitor with a countdown timer. If a device fails to send a heartbeat before the timer expires, the system fires an alert, and keeps firing until the device recovers.
 
-## 1. Business Context
+---
 
-> **Client:** _CritMon Servers Inc._ (A Critical Infrastructure Monitoring Company).
+## Architecture Diagram
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant D as Device / Client
+    participant API as Watchdog API (FastAPI)
+    participant S as Monitor Store (In-Memory)
+    participant A as Alert Engine
+
+    Note over D,A: Registration
+    D->>API: POST /monitors {id, timeout, alert_email}
+    API->>S: Create Monitor + start asyncio countdown
+    API-->>D: 201 Created
+
+    Note over D,A: Normal operation (heartbeats arriving)
+    loop Every heartbeat interval
+        D->>API: POST /monitors/{id}/heartbeat
+        API->>S: Cancel old timer, reset countdown
+        API-->>D: 200 OK
+    end
+
+    Note over D,A: Failure state (heartbeat missed)
+    S-->>S: asyncio.sleep(timeout) completes
+    S->>S: status changes to "down"
+    S->>A: fire_initial_alert()
+    A-->>A: print ALERT JSON to stdout
+    loop Escalation every 5 min (Developer's Choice)
+        A-->>A: print Escalation ALERT JSON to stdout
+    end
+
+    Note over D,A: Recovery
+    D->>API: POST /monitors/{id}/heartbeat
+    API->>S: Cancel escalation task, reset timer
+    API->>S: status changes to "active", log "recovered"
+    API-->>D: 200 OK
+
+    Note over D,A: Maintenance (Bonus)
+    D->>API: POST /monitors/{id}/pause
+    API->>S: Cancel timer, status changes to "paused"
+    API-->>D: 200 OK
+    D->>API: POST /monitors/{id}/heartbeat
+    API->>S: Resume countdown from full timeout
+    API-->>D: 200 OK
+```
+
+### State Diagram
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active: POST /monitors
+    Active --> Active: heartbeat resets timer
+    Active --> Down: timeout expires
+    Active --> Paused: pause
+    Paused --> Active: heartbeat
+    Down --> Active: heartbeat (recovered)
+```
+
+---
+
+## Setup Instructions
+
+### Prerequisites
+- Python 3.10+
+
+### Install & Run
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/yiki-ui/Pulse-Check.git
+cd Pulse-Check/backend/Pulse-Check
+
+# 2. Create a virtual environment
+python -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+
+# 3. Install dependencies
+pip install -r requirements.txt
+
+# 4. Start the server
+uvicorn main:app --reload
+```
+
+The API will be live at `http://localhost:8000`.
+
+Interactive docs (Swagger UI) are available at `http://localhost:8000/docs`.
+
+---
+
+## API Documentation
+
+### Base URL
+```
+http://localhost:8000
+```
+
+---
+
+### `POST /monitors` - Register a Monitor
+
+Registers a new device monitor and starts the countdown timer.
+
+**Request Body**
+```json
+{
+  "id": "device-123",
+  "timeout": 60,
+  "alert_email": "admin@critmon.com"
+}
+```
+
+**Response - `201 Created`**
+```json
+{
+  "message": "Monitor 'device-123' registered. Countdown started for 60s.",
+  "id": "device-123",
+  "status": "active"
+}
+```
+
+**Response - `409 Conflict`** (monitor ID already exists)
+```json
+{
+  "detail": "Monitor 'device-123' already exists."
+}
+```
+
+---
+
+### `POST /monitors/{id}/heartbeat` - Send Heartbeat
+
+Resets the countdown timer. Also un-pauses a paused monitor, and marks a down monitor as recovered.
+
+**Example Request**
+```bash
+curl -X POST http://localhost:8000/monitors/device-123/heartbeat
+```
+
+**Response - `200 OK`**
+```json
+{
+  "message": "Heartbeat received. Timer reset for 60s.",
+  "id": "device-123",
+  "status": "active"
+}
+```
+
+**Response - `404 Not Found`**
+```json
+{
+  "detail": "Monitor 'device-123' not found."
+}
+```
+
+---
+
+### `POST /monitors/{id}/pause` - Pause a Monitor
+
+Stops the countdown completely. No alerts will fire while paused. Send a heartbeat to resume.
+
+**Example Request**
+```bash
+curl -X POST http://localhost:8000/monitors/device-123/pause
+```
+
+**Response - `200 OK`**
+```json
+{
+  "message": "Monitor 'device-123' paused. Send a heartbeat to resume.",
+  "id": "device-123",
+  "status": "paused"
+}
+```
+
+**Response - `404 Not Found`**
+```json
+{
+  "detail": "Monitor 'device-123' not found."
+}
+```
+
+---
+
+### `GET /monitors/{id}` - Get Monitor Status
+
+Returns the full status and event history of a single monitor.
+
+**Example Request**
+```bash
+curl http://localhost:8000/monitors/device-123
+```
+
+**Response - `200 OK`**
+```json
+{
+  "id": "device-123",
+  "status": "active",
+  "timeout": 60,
+  "alert_email": "admin@critmon.com",
+  "created_at": "2026-04-25T10:00:00.000000",
+  "last_heartbeat": "2026-04-25T10:00:45.000000",
+  "history": [
+    { "event": "registered", "timestamp": "2026-04-25T10:00:00.000000" },
+    { "event": "heartbeat",  "timestamp": "2026-04-25T10:00:45.000000" }
+  ]
+}
+```
+
+---
+
+### `GET /monitors` - List All Monitors
+
+Returns a summary of all registered monitors.
+
+**Example Request**
+```bash
+curl http://localhost:8000/monitors
+```
+
+**Response - `200 OK`**
+```json
+[
+  {
+    "id": "device-123",
+    "status": "active",
+    "timeout": 60,
+    "alert_email": "admin@critmon.com",
+    "created_at": "2026-04-25T10:00:00.000000",
+    "last_heartbeat": "2026-04-25T10:00:45.000000"
+  }
+]
+```
+
+---
+
+### `DELETE /monitors/{id}` - Delete a Monitor
+
+Removes a monitor and cancels all its timers.
+
+**Example Request**
+```bash
+curl -X DELETE http://localhost:8000/monitors/device-123
+```
+
+**Response - `200 OK`**
+```json
+{
+  "message": "Monitor 'device-123' has been removed.",
+  "id": "device-123"
+}
+```
+
+---
+
+## Alert Output
+
+When a monitor's timer expires, the following JSON object is printed to stdout (simulating an email alert):
+
+```json
+{
+  "ALERT": "Device device-123 is down!",
+  "alert_email": "admin@critmon.com",
+  "time": "2026-04-25T10:01:00.000000"
+}
+```
+
+---
+
+## Developer's Choice - Alert Escalation & Event History
 
 ### The Problem
 
-CritMon provides monitoring for remote solar farms and unmanned weather stations in areas with poor connectivity. These devices are supposed to send "I'm alive" signals every hour.
+The base spec fires a single alert when a device goes down. In a real infrastructure monitoring scenario, that alert can be missed: a support engineer might be away from their desk, or the notification could be buried. A device at a remote solar farm could stay offline for hours with no follow-up.
 
-Currently, CritMon has no way of knowing if a device has gone offline (due to power failure or theft) until a human manually checks the logs. They need a system that alerts _them_ when a device _stops_ talking.
+### What I Built
 
-### The Solution
+**Alert Escalation:** After the initial alert fires, a background escalation loop re-fires an alert every **5 minutes** until the device recovers (sends a heartbeat). Each escalation includes an incrementing count so engineers know how long the device has been down.
 
-You need to build a **Dead Man’s Switch API**. Devices will register a "monitor" with a countdown timer (e.g., 60 seconds). If the device fails to "ping" (send a heartbeat) to the API before the timer runs out, the system automatically triggers an alert.
+```json
+{
+  "ALERT": "[Escalation #3] Device device-123 is STILL down!",
+  "alert_email": "admin@critmon.com",
+  "time": "2026-04-25T10:16:00.000000"
+}
+```
 
----
+**Event History:** Every monitor keeps a timestamped list of events (`registered`, `heartbeat`, `paused`, `alert_fired`, `escalation_alert_#N`, `recovered`). It is returned by `GET /monitors/{id}` and gives support engineers a timeline of what happened without searching through server logs.
 
-## 2. Technical Objective
+### Why It Matters
 
-Build a backend service that manages stateful timers.
+A single alert can be missed. Critical infrastructure monitoring needs repeated alerts until someone acts, and a record of what happened for reviewing incidents afterwards.
 
-- **Registration:** Allow a client to create a monitor with a specific timeout duration.
-- **Heartbeat:** Reset the countdown when a ping is received.
-- **Trigger:** Fire a webhook (or log a critical error) if the countdown reaches zero.
-
----
-
-## 3. Getting Started
-
-1.  **Fork this Repository:** Do not clone it directly. Create a fork to your own GitHub account.
-2.  **Environment:** You may use **Node.js, Python, Java or Go, etc.**.
-3.  **Submission:** Your final submission will be a link to your forked repository containing:
-    - The source code.
-    - The **Architecture Diagram**
-    - The `README.md` with documentation.
+The escalation loop is implemented as a cancellable `asyncio` task: the moment the device sends a heartbeat, the loop is cancelled cleanly.
 
 ---
 
-## 4. The Architecture Diagram
+## Limitations
 
-**Task:** Before you write any code, you must design the logic flow.
-**Deliverable:** A **Sequence Diagram** or **State Flowchart** embedded in your `README.md`.
+This project is a small demonstration, so some things are intentionally simple:
 
----
-
-## 5. User Stories & Acceptance Criteria
-
-### User Story 1: Registering a Monitor
-
-**As a** device administrator,
-**I want to** create a new monitor for my device,
-**So that** the system knows to track its status.
-
-**Acceptance Criteria:**
-
-- [ ] The API accepts a `POST /monitors` request.
-- [ ] Input: `{"id": "device-123", "timeout": 60, "alert_email": "admin@critmon.com"}`.
-- [ ] The system starts a countdown timer for 60 seconds associated with `device-123`.
-- [ ] Response: `201 Created` with a confirmation message.
-
-### User Story 2: The Heartbeat (Reset)
-
-**As a** remote device,
-**I want to** send a signal to the server,
-**So that** my timer is reset and no alert is sent.
-
-**Acceptance Criteria:**
-
-- [ ] The API accepts a `POST /monitors/{id}/heartbeat` request.
-- [ ] If the ID exists and the timer has NOT expired:
-  - [ ] Restart the countdown from the beginning (e.g., reset to 60 seconds).
-  - [ ] Return `200 OK`.
-- [ ] If the ID does not exist:
-  - [ ] Return `404 Not Found`.
-
-### User Story 3: The Alert (Failure State)
-
-**As a** support engineer,
-**I want to** be notified immediately if a device stops sending heartbeats,
-**So that** I can deploy a repair team.
-
-**Acceptance Criteria:**
-
-- [ ] If the timer for `device-123` reaches 0 seconds (no heartbeat received):
-  - [ ] The system must internally "fire" an alert.
-  - [ ] **Implementation:** For this project, simply `console.log` a JSON object: `{"ALERT": "Device device-123 is down!", "time": <timestamp>}`. (Or simulate sending an email).
-  - [ ] The monitor status changes to `down`.
+- **Data is kept in memory.** All monitors and their history are lost when the server restarts. A database (such as PostgreSQL or Redis) would be the next step.
+- **Single process.** Timers live inside one running server, so it would not work as-is across several server instances.
+- **Alerts are printed, not sent.** The alert is written to the console and logs. Sending a real email or calling a webhook is not implemented.
+- **No authentication.** Anyone who can reach the API can register, pause or delete monitors.
+- **Minimal input checks.** The request shape and a positive `timeout` are validated, but things like the email format are not.
 
 ---
 
-## 6. Bonus User Story (The "Snooze" Button)
+## Project Structure
 
-**As a** maintenance technician,
-**I want to** pause monitoring while I am repairing a device,
-**So that** I don't trigger false alarms.
-
-**Acceptance Criteria:**
-
-- [ ] Create a `POST /monitors/{id}/pause` endpoint.
-- [ ] When called, the timer stops completely. No alerts will fire.
-- [ ] Calling the heartbeat endpoint again automatically "un-pauses" the monitor and restarts the timer.
-
----
-
-## 7. The "Developer's Choice" Challenge
-
-We value engineers who look for "what's missing."
-
-**Task:** Identify **one** additional feature that makes this system more robust or user-friendly.
-
-1.  **Implement it.**
-2.  **Document it:** Explain _why_ you added it in your README.
+```
+Pulse-Check/
+├── main.py          # FastAPI app: routes and timer coroutine
+├── models.py        # Pydantic request schema and status enum
+├── store.py         # Monitor class and in-memory store
+├── alerts.py        # Alert firing and escalation loop
+├── requirements.txt
+└── README.md
+```
 
 ---
 
-## 8. Documentation Requirements
+## Tech Stack
 
-Your final `README.md` must replace these instructions. It must cover:
-
-1.  **Architecture Diagram**
-2.  **Setup Instructions**
-3.  **API Documentation**
-4.  **The Developer's Choice:** Explanation of your added feature.
-
----
-
-Submit your repo link via the [online](https://forms.cloud.microsoft/e/bLyGT3byxx) form.
-
-## 🛑 Pre-Submission Checklist
-
-**WARNING:** Before you submit your solution, you **MUST** pass every item on this list.
-If you miss any of these critical steps, your submission will be **automatically rejected** and you will **NOT** be invited to an interview.
-
-### 1. 📂 Repository & Code
-
-- [ ] **Public Access:** Is your GitHub repository set to **Public**? (We cannot review private repos).
-- [ ] **Clean Code:** Did you remove unnecessary files (like `node_modules`, `.env` with real keys, or `.DS_Store`)?
-- [ ] **Run Check:** if we clone your repo and run `npm start` (or equivalent), does the server start immediately without crashing?
-
-### 2. 📄 Documentation (Crucial)
-
-- [ ] **Architecture Diagram:** Did you include a visual Diagram (Flowchart or Sequence Diagram) in the README?
-- [ ] **README Swap:** Did you **DELETE** the original instructions (the problem brief) from this file and replace it with your own documentation?
-- [ ] **API Docs:** Is there a clear list of Endpoints and Example Requests in the README?
-
-### 3. 🧹 Git Hygiene
-
-- [ ] **Commit History:** Does your repo have multiple commits with meaningful messages? (A single "Initial Commit" is a red flag).
-
----
-
-**Ready?**
-If you checked all the boxes above, submit your repository link in the application form. Good luck! 🚀
+| Layer | Technology |
+|---|---|
+| Framework | FastAPI |
+| Async runtime | Python asyncio |
+| Validation | Pydantic v2 |
+| Server | Uvicorn |
+| Storage | In-memory dict (no DB required) |
