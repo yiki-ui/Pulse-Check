@@ -27,7 +27,7 @@ class Monitor:
             "timestamp": datetime.utcnow().isoformat() #isoformat converts datetime object to a string
         })
 
-    def cancel_task(self):
+    def cancel_tasks(self):
         if self.timer_task and not self.timer_task.done():
             self.timer_task.cancel()
 
